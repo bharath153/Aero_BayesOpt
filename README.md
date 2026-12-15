@@ -24,6 +24,10 @@ The aerodynamic objective is **synthetic / physics-inspired**. The project demon
 
 ## Reported Result
 
+![Convergence on the synthetic objective](plots/fig1_bo_convergence.png)
+
+[Response surface](plots/fig4_response_surface.png)
+
 The saved experiment reports a reduction in the synthetic drag objective from approximately:
 
 ```text
