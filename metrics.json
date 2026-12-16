@@ -1,7 +1,10 @@
 {
-  "best_Cd": 0.1534,
-  "optimal_design": {
-    "hood_angle": 8.613,
+  "evaluations": 60,
+  "lift_constraint_max": -0.05,
+  "best_observed_feasible_Cd": 0.15146,
+  "observed_Cl": -0.37829,
+  "design": {
+    "hood_angle": 8.0,
     "windshield_a": 25.0,
     "rear_angle": 5.0,
     "roof_camber": 0.12,

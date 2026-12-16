@@ -1,194 +1,118 @@
-"""
-Vehicle Aerodynamic Shape Optimizer — Bayesian Optimization + Surrogate
-=========================================================================
-Minimizes aerodynamic drag (Cd) while satisfying downforce constraints
-using Gaussian Process surrogate + Expected Improvement acquisition.
-Author: Bharath Kanaiah Parthiban
-"""
-import numpy as np
+"""Constrained Bayesian search on a synthetic aerodynamic objective."""
+from pathlib import Path
+import json
+
 import matplotlib
-matplotlib.use('Agg')
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import seaborn as sns
-from sklearn.gaussian_process import GaussianProcessRegressor
-from sklearn.gaussian_process.kernels import Matern, ConstantKernel
-from scipy.stats import norm
+import numpy as np
 from scipy.optimize import minimize
-import os, json
+from scipy.stats import norm
+from sklearn.gaussian_process import GaussianProcessRegressor
+from sklearn.gaussian_process.kernels import ConstantKernel, Matern
 
-np.random.seed(777)
-sns.set_theme(style="whitegrid", font_scale=1.05)
-PLOT_DIR = os.path.join(os.path.dirname(__file__), '..', 'plots')
-os.makedirs(PLOT_DIR, exist_ok=True)
+ROOT = Path(__file__).resolve().parents[1]
+PLOTS = ROOT / "plots"
+PLOTS.mkdir(exist_ok=True)
+rng = np.random.default_rng(777)
+names = ["hood_angle", "windshield_a", "rear_angle", "roof_camber", "diffuser_angle"]
+bounds = np.array([(8, 18), (25, 38), (5, 30), (.02, .12), (5, 15)], dtype=float)
+lo, hi = bounds.T
+limit = -0.05
 
-# ── Design variable bounds ──
-BOUNDS = {
-    'hood_angle':    (8.0,  18.0),   # deg
-    'windshield_a':  (25.0, 38.0),   # deg
-    'rear_angle':    (5.0,  30.0),   # deg
-    'roof_camber':   (0.02, 0.12),   # m
-    'diffuser_angle':(5.0,  15.0),   # deg
-}
-BND_VALS = list(BOUNDS.values())
-DIM = len(BND_VALS)
-VAR_NAMES = list(BOUNDS.keys())
 
-def cd_simulator(X):
-    """Physics-informed CFD proxy for drag coefficient."""
-    h, w, r, rc, da = X
-    return (0.275
-            + 0.008*(w - 30)
-            + 0.005*(r - 15)
-            - 0.25*rc
-            - 0.003*(da - 10)
-            + 0.0015*h
-            + np.random.normal(0, 0.002))
+def drag_mean(x):
+    h, w, r, c, d = x
+    return .275 + .008*(w-30) + .005*(r-15) - .25*c - .003*(d-10) + .0015*h
 
-def cl_simulator(X):
-    """Downforce coefficient proxy (negative = downforce)."""
-    h, w, r, rc, da = X
-    return (-0.05
-            + 0.004*(w - 30)
-            - 0.3*rc
-            - 0.018*da
-            + np.random.normal(0, 0.002))
 
-def random_latin_hypercube(n, bounds):
-    """Latin Hypercube Sampling."""
-    d = len(bounds)
-    X = np.zeros((n, d))
-    for j, (lo, hi) in enumerate(bounds):
-        perms = np.random.permutation(n)
-        X[:,j] = lo + (hi - lo) * (perms + np.random.rand(n)) / n
-    return X
+def lift_mean(x):
+    h, w, r, c, d = x
+    return -.05 + .004*(w-30) - .3*c - .018*d
 
-# ── Initial DoE ──
-N_INIT = 20
-X_init = random_latin_hypercube(N_INIT, BND_VALS)
-y_cd   = np.array([cd_simulator(x) for x in X_init])
-y_cl   = np.array([cl_simulator(x) for x in X_init])
-print(f"Initial DoE: {N_INIT} points | best Cd={y_cd.min():.4f}")
 
-# ── Bayesian Optimization loop ──
-kernel = ConstantKernel(1.0) * Matern(length_scale=1.0, nu=2.5)
-X_obs  = X_init.copy(); y_obs = y_cd.copy()
-history_cd = [y_obs.min()]
+def observe(x):
+    return drag_mean(x) + rng.normal(0, .002), lift_mean(x) + rng.normal(0, .002)
 
-N_ITER = 40
-best_x = X_obs[y_obs.argmin()]
-best_cd = y_obs.min()
 
-for it in range(N_ITER):
-    gp = GaussianProcessRegressor(kernel=kernel, alpha=1e-5,
-                                  n_restarts_optimizer=5, normalize_y=True)
-    # Normalize X for GP
-    X_sc = np.array([(x-lo)/(hi-lo) for (lo,hi) in BND_VALS for x in [1]])[np.newaxis]
-    X_n  = np.column_stack([(X_obs[:,j]-lo)/(hi-lo) for j,(lo,hi) in enumerate(BND_VALS)])
-    gp.fit(X_n, y_obs)
+def latin_hypercube(n):
+    z = np.column_stack([(rng.permutation(n) + rng.random(n))/n for _ in names])
+    return lo + z*(hi-lo)
 
-    def neg_ei(x_n):
-        x_2d = x_n.reshape(1,-1)
-        mu, sigma = gp.predict(x_2d, return_std=True)
-        sigma = max(sigma[0], 1e-8)
-        improvement = best_cd - mu[0]
-        z  = improvement / sigma
-        ei = improvement * norm.cdf(z) + sigma * norm.pdf(z)
-        return -ei
 
-    best_val = np.inf; best_cand = None
-    for _ in range(30):
-        x0 = np.random.rand(DIM)
-        res = minimize(neg_ei, x0, method='L-BFGS-B',
-                       bounds=[(0,1)]*DIM)
-        if res.fun < best_val:
-            best_val = res.fun; best_cand = res.x
+def fit_gp(z, y):
+    kernel = ConstantKernel(1.0) * Matern(length_scale=np.ones(len(names)), nu=2.5)
+    alpha = (.002/max(float(np.std(y)), 1e-6))**2
+    return GaussianProcessRegressor(kernel=kernel, alpha=alpha, normalize_y=True,
+                                    random_state=777).fit(z, y)
 
-    # Denormalize
-    x_new = np.array([lo + best_cand[j]*(hi-lo) for j,(lo,hi) in enumerate(BND_VALS)])
-    cd_new = cd_simulator(x_new)
-    X_obs  = np.vstack([X_obs, x_new])
-    y_obs  = np.append(y_obs, cd_new)
-    if cd_new < best_cd:
-        best_cd = cd_new; best_x = x_new
-    history_cd.append(y_obs.min())
-    if (it+1) % 10 == 0:
-        print(f"  Iter {it+1:3d} | Current best Cd = {best_cd:.4f}")
 
-print(f"\nFinal best Cd = {best_cd:.4f}")
-print("Optimal design:")
-for n, v in zip(VAR_NAMES, best_x): print(f"  {n:20s} = {v:.3f}")
-json.dump({"best_Cd": round(float(best_cd),4),
-           "optimal_design": {n: round(float(v),3) for n,v in zip(VAR_NAMES, best_x)}},
-          open(os.path.join(PLOT_DIR,'..','metrics.json'),'w'), indent=2)
+def main():
+    x = latin_hypercube(20)
+    cd, cl = np.array([observe(row) for row in x]).T
+    for _ in range(40):
+        z = (x-lo)/(hi-lo)
+        gp_cd, gp_cl = fit_gp(z, cd), fit_gp(z, cl)
+        feasible = cl <= limit
+        incumbent = float(cd[feasible].min()) if feasible.any() else None
 
-# Fig 1 — Optimization convergence
-fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-fig.suptitle('Bayesian Optimization — Aerodynamic Drag Minimization', fontsize=14, fontweight='bold')
-ax = axes[0]
-ax.plot(range(N_INIT+N_ITER+1), [y_init for y_init in
-        [y_cd[:k].min() if k>0 else y_cd[0] for k in range(1, N_INIT+1)]] +
-        history_cd,
-        color='#1565C0', lw=2.5)
-ax.axvline(N_INIT, color='gray', ls='--', lw=1.5, label='End of DoE')
-ax.scatter(np.argmin(np.concatenate([[y_cd[:k].min() for k in range(1, N_INIT+1)], history_cd])),
-           best_cd, color='red', s=100, zorder=5, label=f'Best Cd={best_cd:.4f}')
-ax.set_xlabel('Evaluation Number', fontsize=11); ax.set_ylabel('Best Cd Found', fontsize=11)
-ax.set_title('Convergence of Bayesian Optimization', fontsize=11); ax.legend()
+        def acquisition(point):
+            mu_c, sd_c = gp_cl.predict(point[None, :], return_std=True)
+            probability = norm.cdf((limit-mu_c[0])/max(sd_c[0], 1e-9))
+            if incumbent is None:
+                return -probability
+            mu, sd = gp_cd.predict(point[None, :], return_std=True)
+            sd = max(sd[0], 1e-9)
+            improvement = incumbent - mu[0]
+            t = improvement/sd
+            ei = improvement*norm.cdf(t) + sd*norm.pdf(t)
+            return -ei * probability
 
-ax = axes[1]
-all_cd = np.array([cd_simulator(X_obs[i]) for i in range(len(X_obs))])
-iters = np.arange(len(y_obs))
-ax.scatter(iters[:N_INIT], y_obs[:N_INIT], color='gray', s=30, alpha=0.7, label='LHS DoE')
-ax.scatter(iters[N_INIT:], y_obs[N_INIT:], color='#1976D2', s=30, alpha=0.7, label='BO Evaluations')
-ax.scatter([y_obs.argmin()], [y_obs.min()], color='red', s=120, zorder=5, label=f'Best = {y_obs.min():.4f}')
-ax.set_xlabel('Evaluation Number', fontsize=11); ax.set_ylabel('Cd', fontsize=11)
-ax.set_title('Cd of All Evaluations', fontsize=11); ax.legend()
-plt.tight_layout()
-plt.savefig(os.path.join(PLOT_DIR,'fig1_bo_convergence.png'), dpi=150, bbox_inches='tight')
-plt.close(); print("Saved fig1")
+        candidates = [minimize(acquisition, rng.random(len(names)), method="L-BFGS-B",
+                               bounds=[(0, 1)]*len(names)) for _ in range(12)]
+        candidate = min(candidates, key=lambda result: result.fun).x
+        next_x = lo + candidate*(hi-lo)
+        next_cd, next_cl = observe(next_x)
+        x = np.vstack([x, next_x]); cd = np.append(cd, next_cd); cl = np.append(cl, next_cl)
 
-# Fig 2 — Pareto (Cd vs Cl) using all evaluations
-cl_all = np.array([cl_simulator(X_obs[i]) for i in range(len(X_obs))])
-fig, ax = plt.subplots(figsize=(8, 6))
-sc = ax.scatter(y_obs, cl_all, c=np.arange(len(y_obs)), cmap='viridis', s=25, alpha=0.7)
-plt.colorbar(sc, ax=ax, label='Evaluation Order')
-ax.scatter([best_cd], [cl_simulator(best_x)], color='red', s=150, zorder=5, marker='*', label='Optimal Design')
-ax.axhline(-0.05, color='orange', ls='--', lw=1.5, label='Min downforce constraint')
-ax.set_xlabel('Drag Coefficient (Cd)', fontsize=11); ax.set_ylabel('Lift Coefficient (Cl)', fontsize=11)
-ax.set_title('Design Space: Cd vs Cl (Coloured by Eval Order)', fontsize=13, fontweight='bold')
-ax.legend(); plt.tight_layout()
-plt.savefig(os.path.join(PLOT_DIR,'fig2_cd_cl_tradeoff.png'), dpi=150, bbox_inches='tight')
-plt.close(); print("Saved fig2")
+    feasible_idx = np.flatnonzero(cl <= limit)
+    if not len(feasible_idx):
+        raise RuntimeError("No observed candidate satisfied the lift constraint")
+    best = feasible_idx[np.argmin(cd[feasible_idx])]
+    design = x[best]
+    metrics = {"evaluations": len(x), "lift_constraint_max": limit,
+               "best_observed_feasible_Cd": round(float(cd[best]), 5),
+               "observed_Cl": round(float(cl[best]), 5),
+               "design": dict(zip(names, map(lambda v: round(float(v), 4), design)))}
+    (ROOT/"metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
+    best_history = np.minimum.accumulate(np.where(cl <= limit, cd, np.inf))
+    fig, ax = plt.subplots(figsize=(8, 4))
+    ax.plot(np.where(np.isfinite(best_history), best_history, np.nan))
+    ax.axvline(19, color="grey", linestyle=":", label="End of initial design")
+    ax.set(xlabel="Evaluation", ylabel="Best observed feasible Cd", title="Constrained search")
+    ax.legend(); fig.tight_layout(); fig.savefig(PLOTS/"fig1_bo_convergence.png", dpi=150); plt.close(fig)
+    fig, ax = plt.subplots(figsize=(7, 5))
+    ax.scatter(cd[cl <= limit], cl[cl <= limit], label="Feasible")
+    ax.scatter(cd[cl > limit], cl[cl > limit], label="Infeasible")
+    ax.scatter([cd[best]], [cl[best]], marker="*", s=140, label="Best observed feasible")
+    ax.axhline(limit, color="grey", linestyle=":")
+    ax.set(xlabel="Observed Cd", ylabel="Observed Cl", title="Synthetic evaluations")
+    ax.legend(); fig.tight_layout(); fig.savefig(PLOTS/"fig2_cd_cl_tradeoff.png", dpi=150); plt.close(fig)
+    fig, ax = plt.subplots(figsize=(8, 4))
+    ax.bar(names, (design-lo)/(hi-lo)); ax.tick_params(axis="x", labelrotation=25)
+    ax.set(ylabel="Fraction of allowed range", title="Best observed feasible design", ylim=(0, 1))
+    fig.tight_layout(); fig.savefig(PLOTS/"fig3_radar_optimal.png", dpi=150); plt.close(fig)
+    w, r = np.meshgrid(np.linspace(lo[1], hi[1], 40), np.linspace(lo[2], hi[2], 40))
+    surface = np.array([[drag_mean([design[0], a, b, design[3], design[4]])
+                         for a,b in zip(wr, rr)] for wr,rr in zip(w,r)])
+    fig, ax = plt.subplots(figsize=(8, 5))
+    plot = ax.contourf(w, r, surface, levels=20, cmap="RdYlGn_r")
+    fig.colorbar(plot, ax=ax, label="Mean synthetic Cd")
+    ax.scatter([design[1]], [design[2]], color="white", marker="*")
+    ax.set(xlabel="Windshield angle (°)", ylabel="Rear angle (°)", title="Synthetic response slice")
+    fig.tight_layout(); fig.savefig(PLOTS/"fig4_response_surface.png", dpi=150); plt.close(fig)
+    print(json.dumps(metrics, indent=2))
 
-# Fig 3 — Radar chart of optimal design
-from matplotlib.patches import FancyArrowPatch
-angles_r = np.linspace(0, 2*np.pi, DIM, endpoint=False).tolist()
-angles_r += angles_r[:1]
-norm_opt = [(v-lo)/(hi-lo) for v, (lo,hi) in zip(best_x, BND_VALS)]
-norm_opt += norm_opt[:1]
-fig, ax = plt.subplots(figsize=(7, 7), subplot_kw={'polar': True})
-ax.plot(angles_r, norm_opt, 'o-', color='#1565C0', lw=2.5)
-ax.fill(angles_r, norm_opt, alpha=0.2, color='#1565C0')
-ax.set_xticks(angles_r[:-1])
-ax.set_xticklabels(['Hood\nAngle','Windshield\nAngle','Rear\nAngle','Roof\nCamber','Diffuser\nAngle'], fontsize=9)
-ax.set_title('Optimal Design Variables (Normalized)', fontsize=13, fontweight='bold', pad=20)
-ax.set_ylim([0, 1])
-plt.tight_layout()
-plt.savefig(os.path.join(PLOT_DIR,'fig3_radar_optimal.png'), dpi=150, bbox_inches='tight')
-plt.close(); print("Saved fig3")
 
-# Fig 4 — 2D response surface (windshield vs rear angle)
-ws_range = np.linspace(25, 38, 40)
-ra_range = np.linspace(5, 30, 40)
-WS, RA = np.meshgrid(ws_range, ra_range)
-CD_SURF = np.array([[cd_simulator([best_x[0], ws, ra, best_x[3], best_x[4]])
-                     for ws in ws_range] for ra in ra_range])
-fig, ax = plt.subplots(figsize=(9, 6))
-cont = ax.contourf(WS, RA, CD_SURF, levels=20, cmap='RdYlGn_r')
-plt.colorbar(cont, ax=ax, label='Cd')
-ax.scatter([best_x[1]], [best_x[2]], color='white', s=150, zorder=5, marker='*', label='Optimal Point')
-ax.set_xlabel('Windshield Angle (°)', fontsize=11); ax.set_ylabel('Rear Angle (°)', fontsize=11)
-ax.set_title('Cd Response Surface: Windshield vs Rear Angle', fontsize=13, fontweight='bold')
-ax.legend(); plt.tight_layout()
-plt.savefig(os.path.join(PLOT_DIR,'fig4_response_surface.png'), dpi=150, bbox_inches='tight')
-plt.close(); print("Saved fig4 — Done!")
+if __name__ == "__main__":
+    main()

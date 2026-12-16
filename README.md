@@ -1,74 +1,37 @@
-# Vehicle Aerodynamic Shape Optimization — Bayesian Optimization
+# Constrained Aerodynamic Bayesian Optimization
 
-> Gaussian-process surrogate modelling with Expected Improvement for aerodynamic design search
+Use Gaussian processes for synthetic drag and lift observations. Expected improvement is weighted by the estimated probability of satisfying the lift constraint.
 
-## Overview
+## Evaluation
 
-This project demonstrates sequential engineering optimization when each objective evaluation is assumed to be expensive.
+The search reports the best observed feasible candidate across 20 initial and 40 sequential evaluations. Feasibility is based on noisy observations.
 
-A Gaussian Process surrogate is fitted to a synthetic aerodynamic design landscape. Expected Improvement is then used to select new candidate designs and progressively search for lower drag coefficient.
+## Scope
 
-## Method
+The objective is a simple synthetic function. Results do not establish aerodynamic performance or replace CFD validation.
 
-Core components:
-- Latin Hypercube / initial design sampling;
-- Gaussian Process regression;
-- uncertainty-aware surrogate prediction;
-- Expected Improvement acquisition;
-- sequential candidate selection;
-- convergence and design-space visualization.
+## Saved results
 
-## Data Scope
+The script writes [metrics.json](metrics.json) and figures in [plots](plots/).
 
-The aerodynamic objective is **synthetic / physics-inspired**. The project demonstrates Bayesian-optimization mechanics and engineering interpretation; it is not a CFD-validated aerodynamic optimization study.
+| Metric | Value |
+|---|---|
+| evaluations | 60 |
+| lift_constraint_max | -0.05 |
+| best_observed_feasible_Cd | 0.15146 |
+| observed_Cl | -0.37829 |
 
-## Reported Result
-
-![Convergence on the synthetic objective](plots/fig1_bo_convergence.png)
-
-[Response surface](plots/fig4_response_surface.png)
-
-The saved experiment reports a reduction in the synthetic drag objective from approximately:
-
-```text
-Cd = 0.30 → 0.153
-```
-
-within the configured evaluation budget.
-
-That result applies only to the repository's generated objective landscape.
+[Figure 1](plots/fig1_bo_convergence.png) · [Figure 2](plots/fig2_cd_cl_tradeoff.png) · [Figure 3](plots/fig3_radar_optimal.png) · [Figure 4](plots/fig4_response_surface.png)
 
 ## Run
 
-```bash
-git clone https://github.com/bharath153/Aero_BayesOpt.git
-cd Aero_BayesOpt
-pip install -r requirements.txt
+~~~bash
+python -m pip install -r requirements.txt
 python src/train_bayesopt.py
-```
+~~~
 
-## Repository Structure
+Run from the repository root. Results use fixed random seeds. Numerical results can vary across library versions.
 
-```text
-Aero_BayesOpt/
-├── src/
-│   └── train_bayesopt.py
-├── plots/
-├── docs/
-├── metrics.json
-├── requirements.txt
-└── README.md
-```
+## Notes
 
-## Relationship to the GPR Surrogate Project
-
-[Aero_Drag_GPR](https://github.com/bharath153/Aero_Drag_GPR) focuses on surrogate prediction. This repository extends the same general idea to **sequential decision-making**, where predictive uncertainty is used to decide where to evaluate next.
-
-## Possible Extensions
-
-- CFD-backed objective evaluations;
-- multiple aerodynamic objectives;
-- geometric constraints;
-- batch Bayesian optimization;
-- multi-fidelity surrogates;
-- comparison with evolutionary algorithms.
+[Technical notes](docs/technical_notes.md) · [Interview questions](docs/qna.md)
